@@ -1,0 +1,12 @@
+__pycache__/
+*.pyc
+.pytest_cache/
+*.egg-info/
+.venv/
+.DS_Store
+
+# Raw recordings are large; regenerate with `python -m mmsim.recorder`.
+data/raw/
+data/raw_alt/
+data/*.log
+results_dev/

@@ -1,0 +1,20 @@
+[project]
+name = "mmsim"
+version = "0.1.0"
+description = "Market-making simulator on a checksum-validated, real exchange limit order book"
+requires-python = ">=3.10"
+dependencies = ["numpy", "matplotlib", "aiohttp"]
+
+[project.optional-dependencies]
+dev = ["pytest"]
+
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]
