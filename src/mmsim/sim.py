@@ -17,6 +17,7 @@ Modelling choices (all deliberately conservative, all configurable):
 """
 from __future__ import annotations
 
+from array import array
 from dataclasses import dataclass, field
 from typing import Iterable, Protocol
 
@@ -32,6 +33,8 @@ class SimConfig:
     min_requote_ms: float = 100.0   # throttle on order amendments
     mark_every_ms: float = 1000.0   # PnL sampling interval
     cross_fills: bool = True        # fill when the opposite side moves onto our quote
+    cancel_on_gap: bool = False     # drop resting orders when the feed resyncs after a gap
+    record_mids: bool = True        # keep the mid series (for markouts); off in run_many
 
 
 @dataclass(slots=True)
@@ -77,8 +80,8 @@ class SimResult:
     orders_sent: int = 0
     cancels_sent: int = 0
     rejects: int = 0
-    mid_t: list[int] = field(default_factory=list)
-    mid_v: list[float] = field(default_factory=list)
+    mid_t: array = field(default_factory=lambda: array("q"))
+    mid_v: array = field(default_factory=lambda: array("d"))
     final_inv: int = 0
     tick_size: float = 1.0
     lot_size: float = 1.0
@@ -103,26 +106,35 @@ class Simulator:
         """``book_ref`` is a callable returning the replay's current book."""
         for ev in events:
             book = book_ref()
-            if not book.is_valid():
-                continue
-            t = ev.t
-            self._activate_and_cancel(t, book)
-            if isinstance(ev, TradeEvent):
-                self._on_trade(ev)
-            else:
-                self._on_book(ev, book)
-            self._cross_check(t, book)
-            self.strategy.observe(ev, book)
-            if isinstance(ev, BookEvent):
-                self.res.mid_t.append(t)
-                self.res.mid_v.append(book.mid())
-            if t - self._last_quote_t >= self.cfg.min_requote_ms * 1e6:
-                q = self.strategy.quote(t, book, self.inv)
-                if q is not None:
-                    self._requote(t, q)
-            self._mark(t, book)
+            if book.is_valid():
+                self.step(ev, book)
+        return self.finish(book_ref().inst)
+
+    def step(self, ev: BookEvent | TradeEvent, book: OrderBook) -> None:
+        """Process one market event (the book already reflects it)."""
+        t = ev.t
+        if self.cfg.cancel_on_gap and isinstance(ev, BookEvent) and ev.snapshot:
+            # Cancel-on-disconnect: never fill orders left resting through an outage.
+            self.orders.clear()
+            self._pending_trade.clear()
+        self._activate_and_cancel(t, book)
+        if isinstance(ev, TradeEvent):
+            self._on_trade(ev)
+        else:
+            self._on_book(ev, book)
+        self._cross_check(t, book)
+        self.strategy.observe(ev, book)
+        if self.cfg.record_mids and isinstance(ev, BookEvent):
+            self.res.mid_t.append(t)
+            self.res.mid_v.append(book.mid())
+        if t - self._last_quote_t >= self.cfg.min_requote_ms * 1e6:
+            q = self.strategy.quote(t, book, self.inv)
+            if q is not None:
+                self._requote(t, q)
+        self._mark(t, book)
+
+    def finish(self, inst) -> SimResult:
         self.res.final_inv = self.inv
-        inst = book_ref().inst
         self.res.tick_size = 10 ** -inst.price_precision
         self.res.lot_size = 10 ** -inst.qty_precision
         return self.res
@@ -232,3 +244,40 @@ class Simulator:
             pnl = self.cash + self.inv * self._mid  # fee-free; see metrics.py
             self.res.marks.append((t, self._mid, self.inv, pnl))
             self._next_mark = t + int(self.cfg.mark_every_ms * 1e6)
+
+
+def run_many(sims: list[Simulator], events: Iterable[BookEvent | TradeEvent],
+             book_ref, t_start: int | None = None, t_end: int | None = None,
+             observers: Iterable = ()) -> list[SimResult]:
+    """Feed one event stream to many simulators (one parse, many strategies).
+
+    Events outside ``[t_start, t_end)`` still update the replay's book but are
+    not traded on. The mid series is recorded once and shared by every result.
+    ``observers`` (objects with ``step(ev, book)``) see the same events.
+    """
+    observers = list(observers)
+    for s in sims:
+        s.cfg.record_mids = False
+    mid_t, mid_v = array("q"), array("d")
+    for ev in events:
+        if t_start is not None and ev.t < t_start:
+            continue
+        if t_end is not None and ev.t >= t_end:
+            break
+        book = book_ref()
+        if not book.is_valid():
+            continue
+        if isinstance(ev, BookEvent):
+            mid_t.append(ev.t)
+            mid_v.append(book.mid())
+        for s in sims:
+            s.step(ev, book)
+        for o in observers:
+            o.step(ev, book)
+    inst = book_ref().inst
+    out = []
+    for s in sims:
+        r = s.finish(inst)
+        r.mid_t, r.mid_v = mid_t, mid_v
+        out.append(r)
+    return out

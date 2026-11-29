@@ -1,3 +1,4 @@
+import json
 from decimal import Decimal
 from pathlib import Path
 
@@ -221,3 +222,90 @@ def test_calibrate_k_recovers_exponential_decay():
     d = rng.exponential(1 / 0.8, size=200_000)
     A, k = calibrate_k(d, duration_s=1000.0)
     assert k == pytest.approx(0.8, rel=0.05)
+
+
+# Walk-forward
+from mmsim.sim import run_many  # noqa: E402
+from mmsim.stats import block_indices, bootstrap_total  # noqa: E402
+from mmsim.strategies import TouchQuoter  # noqa: E402
+from mmsim.walkforward import bucket_series, files_for, make_folds  # noqa: E402
+
+H = 3_600 * 10**9
+
+
+@pytest.mark.skipif(not FIXTURE.exists(), reason="fixture missing")
+def test_run_many_matches_separate_runs():
+    rep = CachedReplay(KrakenReplay([FIXTURE], "BTC/USD"))
+    cfg = lambda: SimConfig(order_lots=1, max_inventory_lots=5)
+    solo = Simulator(cfg(), TouchQuoter(1, 5)).run(iter(rep), lambda: rep.book)
+    many = run_many([Simulator(cfg(), TouchQuoter(1, 5)), Simulator(cfg(), TouchQuoter(2, 6))],
+                    iter(rep), lambda: rep.book)
+    assert [(f.t, f.px, f.qty) for f in many[0].fills] == [(f.t, f.px, f.qty) for f in solo.fills]
+    assert many[0].marks == solo.marks
+    assert list(many[0].mid_v) == list(solo.mid_v)
+    a, b = summarize(many[0]), summarize(solo)
+    assert json.dumps(a) == json.dumps(b)  # NaN-safe equality
+
+
+@pytest.mark.skipif(not FIXTURE.exists(), reason="fixture missing")
+def test_bucket_series_adds_up():
+    rep = CachedReplay(KrakenReplay([FIXTURE], "BTC/USD"))
+    res = Simulator(SimConfig(order_lots=1, max_inventory_lots=5), TouchQuoter(1, 5)).run(
+        iter(rep), lambda: rep.book)
+    t0, t1 = rep.t_range
+    pnl, notional = bucket_series(res, t0, t1 + 1, (t1 - t0) // 7 + 1)
+    s = summarize(res)
+    assert len(pnl) == len(notional) >= 7
+    assert sum(pnl) == pytest.approx(s["total_pnl"], abs=1e-6)
+    assert sum(notional) == pytest.approx(s["notional_traded"], abs=0.01)
+
+
+def test_make_folds_are_disjoint_and_in_range():
+    folds = make_folds(0, 100 * H, train_h=4, test_h=24)
+    assert len(folds) == 4
+    for tr, te, end in folds:
+        assert te - tr == 4 * H and end - te == 24 * H and end <= 100 * H
+    assert all(folds[i][2] == folds[i + 1][1] for i in range(len(folds) - 1))  # tests tile time
+    assert make_folds(0, 10 * H, 4, 24) == []
+
+
+def test_files_for_window():
+    files = [(i * H // 2, Path(f"f{i}")) for i in range(6)]  # 30-minute files
+    assert [p.name for p in files_for(files, H, 2 * H)] == ["f2", "f3"]
+    assert [p.name for p in files_for(files, int(1.2 * H), int(1.3 * H))] == ["f2"]
+    assert [p.name for p in files_for(files, 10 * H, 11 * H)] == ["f5"]  # last is open-ended
+
+
+def test_block_bootstrap():
+    idx = block_indices(10, 3, 200, seed=0)
+    assert idx.shape == (200, 10) and idx.min() >= 0 and idx.max() <= 9
+    assert np.all((np.diff(idx[:, :3], axis=1) % 10) == 1)  # first block is consecutive
+    x = np.random.default_rng(1).normal(1.0, 1.0, 400)
+    tot, (lo, hi), p_pos = bootstrap_total(x, block=5, n_boot=2000)
+    assert lo < tot < hi and p_pos > 0.99
+    assert 50 < hi - lo < 110  # iid theory: 2 * 1.96 * sqrt(400) = 78
+
+
+@pytest.mark.parametrize("cancel,fills", [(False, 1), (True, 0)])
+def test_orders_do_not_survive_a_feed_gap(cancel, fills):
+    b = OrderBook(INST, depth=5)
+    b.set_level("bid", 100, 5)
+    b.set_level("ask", 102, 5)
+    sim = Simulator(SimConfig(1, 5, latency_ms=1, cancel_on_gap=cancel), Scripted(bid=100))
+    sim.step(BookEvent(0, [], True), b)
+    sim.step(BookEvent(10 * MS, [], False), b)   # order goes live
+    b.clear()                                    # feed drops; market is lower on resync
+    b.set_level("bid", 90, 5)
+    b.set_level("ask", 92, 5)
+    sim.step(BookEvent(3_600_000 * MS, [], True), b)
+    assert len(sim.res.fills) == fills
+
+
+def test_alpha_labels_do_not_span_outage():
+    from mmsim.research import Dataset, future_change
+    t = np.array([0, 1, 2, 3600, 3601]) * 10**9
+    ds = Dataset(t, np.zeros((5, 5)), np.array([1., 2, 3, 50, 51]), np.ones(5),
+                 np.array([]), 1.0, 1.0, 1.0, 1.0)
+    y = future_change(ds, 1.0, max_lag_s=5)
+    assert np.isnan(y[[2, 4]]).all() and y[[0, 1, 3]].tolist() == [1, 1, 1]
+    assert future_change(ds, 1.0)[2] == 47

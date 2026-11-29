@@ -110,6 +110,8 @@ Kraken WS v2 ──► recorder.py ──► data/raw/*.jsonl.gz   (raw text, ex
 | `strategies.py` | Touch baseline, Avellaneda–Stoikov, A–S around an alpha fair value, touch with alpha filter; `k` calibration |
 | `metrics.py` | PnL = spread capture + inventory PnL − fees; markout curves; per-minute Sharpe; drawdown; break-even fee |
 | `experiment.py` | Full pipeline: split → fit on train → grid search on train → frozen test run → fee and latency sweeps |
+| `walkforward.py` | Rolling re-fit over a multi-day recording; streaming, all strategies in one pass, folds in parallel |
+| `walkforward_report.py`, `stats.py` | Block-bootstrap confidence intervals, per-fold stability tables, charts → `WALKFORWARD.md` |
 
 ## Order book correctness
 
@@ -190,11 +192,45 @@ reported out of sample at 1, 2, 5, 10 and 30 s.
 * **Small samples.** This is a couple of hours of data per symbol. The Sharpe ratios
   are noisy, and the results show what can be measured, not a deployable strategy.
 
+## Walk-forward evaluation
+
+One train/test split of a 2-hour recording gives one number per strategy, and no
+way to tell skill from luck. `mmsim.walkforward` repeats the whole pipeline over
+a multi-day recording:
+
+```
+fold 0: |-train 4h-|------------ test 24h ------------|
+fold 1:                                    |-train 4h-|------------ test 24h ------------|
+```
+
+* **Everything is re-fit per fold** on its training window: the alpha model, A–S `k`,
+  and the γ / `k` multiplier / filter-threshold grid searches, with the same quoting
+  obligation as the single-split experiment. Test windows tile time, so every test
+  hour is traded exactly once.
+* **Streaming, not cached.** Each window is parsed once, and all ~60 grid candidates
+  (or all 5 test strategies) trade it side by side (`sim.run_many`). A full day never
+  sits in memory, and folds run in parallel across processes.
+* **Uncertainty.** Test PnL and notional are stored per hour. A circular block bootstrap
+  (6-hour blocks, because inventory and volatility make hourly PnL autocorrelated)
+  gives 95% intervals for total PnL, PnL per dollar traded, and each strategy's
+  difference from the touch baseline. Fees are linear in notional, so they are
+  applied afterwards at any level.
+* **Outages.** Resting orders are cancelled when the feed drops (cancel-on-disconnect),
+  alpha labels never span an outage, and missing minutes are reported.
+* **Stability checks.** The report also lists the alpha model's out-of-sample R² per fold
+  and the parameters chosen on every fold. Parameters that jump around between folds
+  mean the grid search is fitting noise.
+
+```bash
+python -m mmsim.walkforward --data data/long --train-hours 4 --test-hours 24
+python -m mmsim.walkforward_report --results results/walkforward   # WALKFORWARD.md + charts
+```
+
 ## Running it
 
 ```bash
 pip install -e ".[dev]"
-python -m pytest                                   # 16 tests: book, checksum, queue, latency, fills, PnL identity
+python -m pytest                                   # 24 tests: book, checksum, queue, latency, fills, PnL identity, walk-forward
 python -m mmsim.recorder --symbols BTC/USD ETH/USD --hours 2 --out data/raw
 # multi-day run: stops by itself if free disk drops below --min-free-gb
 caffeinate -i python -m mmsim.recorder --symbols BTC/USD ETH/USD SOL/USD LINK/USD XRP/USD \
@@ -211,7 +247,7 @@ python -m mmsim.report --results results           # charts + results/RESULTS.md
 * Multi-venue: quote on one exchange and hedge on another; lead–lag between venues.
 * Learn quote placement directly (e.g. a fill-probability model × markout model).
 * Weeks of data instead of hours, to get Sharpe confidence intervals that mean something.
-  *In progress:* a 7-day, five-pair recording, to be evaluated walk-forward (train on day *n*, test on day *n+1*).
+  *In progress:* a 7-day, five-pair recording for the walk-forward evaluation above.
 
 ## References
 

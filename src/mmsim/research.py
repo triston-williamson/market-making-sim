@@ -22,40 +22,55 @@ class Dataset:
     mean_top_lots: float
 
 
-def build_dataset(replay: KrakenReplay, sample_ms: float = 100.0) -> Dataset:
-    ft = FeatureTracker()
-    ts, xs, mids, spreads, dists, tops = [], [], [], [], [], []
-    next_t = None
-    t0 = t1 = None
-    for ev in replay:
-        book = replay.book
-        if t0 is None:
-            t0 = ev.t
-        t1 = ev.t
+class DatasetBuilder:
+    """Streaming feature sampler: call ``step`` per event, then ``result``."""
+
+    def __init__(self, sample_ms: float = 100.0):
+        self.sample_ns = int(sample_ms * 1e6)
+        self.ft = FeatureTracker()
+        self.ts, self.xs, self.mids, self.spreads, self.dists, self.tops = [], [], [], [], [], []
+        self.next_t = None
+        self.t0 = self.t1 = None
+
+    def step(self, ev, book) -> None:
+        if self.t0 is None:
+            self.t0 = ev.t
+        self.t1 = ev.t
         if isinstance(ev, TradeEvent):
-            dists.append(abs(ev.px - book.mid()))
-        ft.update(ev, book)
+            self.dists.append(abs(ev.px - book.mid()))
+        self.ft.update(ev, book)
         if isinstance(ev, BookEvent):
-            if next_t is None:
-                next_t = ev.t
-            if ev.t >= next_t:
-                ts.append(ev.t)
-                xs.append(ft.vector(book))
-                mids.append(book.mid())
-                spreads.append(book.best_ask - book.best_bid)
-                tops.append((book.bids[book.best_bid] + book.asks[book.best_ask]) / 2)
-                next_t = ev.t + int(sample_ms * 1e6)
-    inst = replay.inst
-    return Dataset(np.array(ts), np.array(xs), np.array(mids), np.array(spreads),
-                   np.array(dists), (t1 - t0) / 1e9, 10 ** -inst.price_precision,
-                   10 ** -inst.qty_precision, float(np.median(tops)))
+            if self.next_t is None:
+                self.next_t = ev.t
+            if ev.t >= self.next_t:
+                self.ts.append(ev.t)
+                self.xs.append(self.ft.vector(book))
+                self.mids.append(book.mid())
+                self.spreads.append(book.best_ask - book.best_bid)
+                self.tops.append((book.bids[book.best_bid] + book.asks[book.best_ask]) / 2)
+                self.next_t = ev.t + self.sample_ns
+
+    def result(self, inst) -> Dataset:
+        return Dataset(np.array(self.ts), np.array(self.xs), np.array(self.mids),
+                       np.array(self.spreads), np.array(self.dists),
+                       (self.t1 - self.t0) / 1e9, 10 ** -inst.price_precision,
+                       10 ** -inst.qty_precision, float(np.median(self.tops)))
 
 
-def future_change(ds: Dataset, horizon_s: float) -> np.ndarray:
+def build_dataset(replay: KrakenReplay, sample_ms: float = 100.0) -> Dataset:
+    b = DatasetBuilder(sample_ms)
+    for ev in replay:
+        b.step(ev, replay.book)
+    return b.result(replay.inst)
+
+
+def future_change(ds: Dataset, horizon_s: float, max_lag_s: float | None = None) -> np.ndarray:
     """Mid change from each sample to the first sample >= t + horizon (NaN at end)."""
     idx = np.searchsorted(ds.t, ds.t + int(horizon_s * 1e9))
     y = np.full(len(ds.t), np.nan)
     ok = idx < len(ds.t)
+    if max_lag_s is not None:   # don't label across feed outages
+        ok[ok] = ds.t[idx[ok]] - ds.t[ok] <= int((horizon_s + max_lag_s) * 1e9)
     y[ok] = ds.mid[idx[ok]] - ds.mid[ok]
     return y
 
@@ -84,7 +99,8 @@ def _r2(y, yhat):
     return 1 - np.sum((y - yhat) ** 2) / np.sum((y - y.mean()) ** 2)
 
 
-def fit_alpha(train: Dataset, horizon_s: float, ridge: float = 0.5) -> AlphaFit:
+def fit_alpha(train: Dataset, horizon_s: float, ridge: float = 0.5,
+              max_lag_s: float | None = None) -> AlphaFit:
     """Ridge regression of the future mid change on the features.
 
     * Features are scaled by their train std so the ridge penalty treats them
@@ -93,7 +109,7 @@ def fit_alpha(train: Dataset, horizon_s: float, ridge: float = 0.5) -> AlphaFit:
     * No intercept: an intercept would just learn the training window's drift,
       which is not a forecast anyone should trade.
     """
-    y = future_change(train, horizon_s)
+    y = future_change(train, horizon_s, max_lag_s)
     m = ~np.isnan(y)
     X, y = train.X[m], y[m]
     sd = X.std(0)
@@ -105,8 +121,9 @@ def fit_alpha(train: Dataset, horizon_s: float, ridge: float = 0.5) -> AlphaFit:
     return AlphaFit(horizon_s, coef, 0.0, float(_r2(y, X @ coef)))
 
 
-def evaluate_alpha(fit: AlphaFit, test: Dataset) -> AlphaFit:
-    y = future_change(test, fit.horizon_s)
+def evaluate_alpha(fit: AlphaFit, test: Dataset,
+                   max_lag_s: float | None = None) -> AlphaFit:
+    y = future_change(test, fit.horizon_s, max_lag_s)
     m = ~np.isnan(y)
     yhat = test.X[m] @ fit.coef + fit.intercept
     y = y[m]

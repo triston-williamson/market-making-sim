@@ -29,6 +29,21 @@ from .strategies import AlphaAS, AlphaTouch, AvellanedaStoikov, TouchQuoter, cal
 
 FEE_GRID_BPS = [-1.0, 0.0, 0.5, 1.0, 2.5, 25.0]   # 25 bps = Kraken entry-tier maker
 LATENCY_GRID_MS = [1, 10, 50, 200, 500]
+GAMMAS = [0.01, 0.05, 0.1, 0.5, 1.0]
+K_MULTS = [1, 3, 10, 30, 100]
+THRESHOLD_MULTS = [0.25, 0.5, 1.0, 2.0, 4.0]   # x std of the train prediction
+
+
+def pick(scores: dict, min_fills: int, obligation: bool):
+    """Best train PnL among configs meeting the quoting obligation.
+
+    ``scores`` maps config -> (pnl, fills). If nobody meets the obligation,
+    take the most active configuration.
+    """
+    ok = {p: v for p, v in scores.items() if not obligation or v[1] >= min_fills}
+    if not ok:
+        return max(scores, key=lambda p: scores[p][1])
+    return max(ok, key=lambda p: ok[p][0])
 
 
 def run_strategy(replay: CachedReplay, strat, lots: int, max_inv: int,
@@ -121,18 +136,11 @@ def main() -> None:
     _, touch_fills = train_run(TouchQuoter(lots, max_inv))
     min_fills = max(5, int(a.min_fill_frac * touch_fills))
 
-    def pick(scores: dict, obligation: bool):
-        ok = {p: v for p, v in scores.items() if not obligation or v[1] >= min_fills}
-        if not ok:  # nobody meets it: take the most active configuration
-            return max(scores, key=lambda p: scores[p][1])
-        return max(ok, key=lambda p: ok[p][0])
-
     grid = {}
-    gammas = [0.01, 0.05, 0.1, 0.5, 1.0]
-    k_mults = [1, 3, 10, 30, 100]
+    gammas, k_mults = GAMMAS, K_MULTS
     theory = {g: train_run(AvellanedaStoikov(lots, max_inv, gamma=g, k=k, tau_s=a.tau_s,
                                              feats=FeatureTracker())) for g in gammas}
-    params["gamma_theory"] = pick(theory, obligation=False)
+    params["gamma_theory"] = pick(theory, min_fills, obligation=False)
     grid["as_theory"] = {str(g): v for g, v in theory.items()}
     for key, use_alpha in [("", False), ("_alpha", True)]:
         scores = {}
@@ -142,17 +150,17 @@ def main() -> None:
                 s = (AlphaAS(lots, max_inv, coef=alpha.coef, intercept=alpha.intercept, **kw)
                      if use_alpha else AvellanedaStoikov(lots, max_inv, **kw))
                 scores[(g, km)] = train_run(s)
-        g, km = pick(scores, obligation=True)
+        g, km = pick(scores, min_fills, obligation=True)
         params["gamma" + key], params["k_mult" + key] = g, km
         grid["as" + key] = {f"{g_},{m_}": v for (g_, m_), v in scores.items()}
     thr_scores = {}
     pred_sd = float(np.std(ds_train.X @ alpha.coef))
-    for m in [0.25, 0.5, 1.0, 2.0, 4.0]:
+    for m in THRESHOLD_MULTS:
         thr = m * pred_sd
         thr_scores[round(thr, 5)] = train_run(AlphaTouch(
             lots, max_inv, coef=alpha.coef, intercept=alpha.intercept, threshold=thr,
             feats=FeatureTracker()))
-    params["threshold"] = pick(thr_scores, obligation=True)
+    params["threshold"] = pick(thr_scores, min_fills, obligation=True)
     grid["threshold"] = {str(t): v for t, v in thr_scores.items()}
     params["min_fills_train"] = min_fills
     print(f"  chosen on train (min fills {min_fills}): theory gamma={params['gamma_theory']} "
