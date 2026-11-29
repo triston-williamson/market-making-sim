@@ -1,0 +1,11 @@
+[BTC/USD] parsing 4 files ...
+  mid~60676.9500 tick=0.1 order=0.00164807 median spread=1 ticks
+  alpha R2 oos by horizon: {1.0: 0.094, 2.0: 0.0837, 5.0: 0.0364, 10.0: 0.0144, 30.0: 0.0068}
+  A-S intensity fit: A=1.051/s k=0.028/tick
+  chosen on train (min fills 178): theory gamma=0.05 | A-S gamma=0.01 k x3 | alpha A-S gamma=0.01 k x1 | threshold=3.90633
+  TEST touch                pnl=-26.0853 fills=3751 spread=-0.6242 inv=-25.4611 sharpe=-736.64
+  TEST as_theory            pnl=-0.0114 fills=6 spread=-0.0008 inv=-0.0105 sharpe=-82.62
+  TEST avellaneda_stoikov   pnl=-0.1839 fills=41 spread=0.0438 inv=-0.2278 sharpe=-82.84
+  TEST alpha_as             pnl=-0.0076 fills=12 spread=0.0051 inv=-0.0127 sharpe=-82.62
+  TEST alpha_touch          pnl=-2.3109 fills=553 spread=-0.0656 inv=-2.2453 sharpe=-62.29
+  wrote results/BTC_USD/summary.json

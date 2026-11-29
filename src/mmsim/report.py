@@ -14,11 +14,12 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt  # noqa: E402
 import matplotlib.ticker  # noqa: E402
 
-STRATS = ["touch", "avellaneda_stoikov", "alpha_as", "alpha_touch"]
-LABEL = {"touch": "Touch (baseline)", "avellaneda_stoikov": "Avellaneda–Stoikov",
+STRATS = ["touch", "as_theory", "avellaneda_stoikov", "alpha_as", "alpha_touch"]
+LABEL = {"touch": "Touch (baseline)", "as_theory": "A–S (calibrated k)",
+         "avellaneda_stoikov": "A–S (tuned)",
          "alpha_as": "A–S + alpha", "alpha_touch": "Touch + alpha filter"}
 COLOR = {"touch": "#2a78d6", "avellaneda_stoikov": "#eb6834",
-         "alpha_as": "#1baf7a", "alpha_touch": "#6250d6"}
+         "alpha_as": "#1baf7a", "alpha_touch": "#6250d6", "as_theory": "#e87ba4"}
 INK, INK2, GRID, SURF = "#0b0b0b", "#52514e", "#e4e3df", "#fcfcfb"
 
 
@@ -57,11 +58,11 @@ def chart_pnl(sym, series, out):
     plt.close(fig)
 
 
-def chart_markouts(sym, mk, out):
+def chart_markouts(sym, mk, out, fills):
     fig, ax = _fig()
     for s in STRATS:
         m = mk.get(s) or {}
-        if not m:
+        if not m or fills.get(s, 0) < 30:  # too few fills to be more than noise
             continue
         xs = [0.0] + [float(k[:-1]) for k in m if k.endswith("s") and k[:-1].replace(".", "").isdigit()]
         ys = [m["0s_vs_fill_px"]] + [m["0s_vs_fill_px"] + v for k, v in m.items()
@@ -71,7 +72,7 @@ def chart_markouts(sym, mk, out):
     ax.set_xticks([0, 0.1, 1, 5, 30, 60])
     ax.set_xticklabels(["fill", "0.1s", "1s", "5s", "30s", "60s"])
     ax.xaxis.set_minor_locator(matplotlib.ticker.NullLocator())
-    _style(ax, f"{sym}: markout after our fills (edge vs. future mid)",
+    _style(ax, f"{sym}: markout after our fills (strategies with 30+ fills)",
            "time after fill", "ticks per fill (+ = good for us)")
     ax.legend(frameon=False, fontsize=8, labelcolor=INK2)
     fig.tight_layout()
@@ -88,18 +89,18 @@ def chart_attribution(all_sum, out):
     for ax, sym in zip(axes, syms):
         t = all_sum[sym]["test"]
         comps = ["spread_capture", "inventory_pnl", "total_pnl"]
-        w = 0.2
+        w = 0.16
         for i, s in enumerate(STRATS):
             vals = [t[s]["fee_0bps"].get(c, 0) or 0 for c in comps]
             notional = t[s]["fee_0bps"].get("notional_traded") or 0
             vals = [v / notional * 1e4 if notional else 0 for v in vals]
-            ax.bar([j + (i - 1.5) * w for j in range(3)], vals, width=w * 0.9,
+            ax.bar([j + (i - 2) * w for j in range(3)], vals, width=w * 0.9,
                    color=COLOR[s], label=LABEL[s])
         ax.set_xticks(range(3))
         ax.set_xticklabels(["spread\ncapture", "inventory /\nadverse sel.", "total"])
         _style(ax, sym, "", "bps of notional traded")
     h, l = axes[0].get_legend_handles_labels()
-    fig.legend(h, l, frameon=False, fontsize=8, labelcolor=INK2, loc="lower center", ncol=4)
+    fig.legend(h, l, frameon=False, fontsize=8, labelcolor=INK2, loc="lower center", ncol=5)
     fig.suptitle("PnL attribution (out of sample, 0 bps fee)", color=INK, fontsize=11, x=0.02, ha="left")
     fig.tight_layout(rect=(0, 0.07, 1, 1))
     fig.savefig(out)
@@ -165,9 +166,18 @@ def write_markdown(all_sum, out: Path):
         for h, a in s["alpha_by_horizon"].items():
             L.append(f"| {float(h):g}s | {fmt(a['r2_train'], 4)} | {fmt(a['r2_test'], 4)} | {fmt(a['corr_test'], 3)} | {fmt(a['hit_rate_test'], 3)} |")
         p = s["params"]
-        L += ["", f"Chosen on train: A–S k = {p['k']:.3f}/tick, γ = {p['gamma']}, γ (alpha) = {p['gamma_alpha']}, "
-              f"alpha-filter threshold = {p['threshold']} ticks. Fill mix: "
-              + ", ".join(f"{LABEL[k]} {v}" for k, v in s["fill_reasons"].items()), ""]
+        L += ["", f"Chosen on train: calibrated k = {p['k']:.4f}/tick; A–S (calibrated) γ = {p['gamma_theory']}; "
+              f"A–S (tuned) γ = {p['gamma']}, k ×{p['k_mult']}; A–S + alpha γ = {p['gamma_alpha']}, k ×{p['k_mult_alpha']}; "
+              f"alpha-filter threshold = {p['threshold']} ticks; quoting obligation = {p['min_fills_train']} train fills.", ""]
+        L += ["**Fill mix and the cross-fill assumption** (test PnL with fills only from printed trades)", "",
+              "| Strategy | queue | through | cross | PnL $ (all fills) | PnL $ (no cross fills) | Fills (no cross) |",
+              "|---|---|---|---|---|---|---|"]
+        for st in STRATS:
+            fr = s["fill_reasons"].get(st, {})
+            nc = s["no_cross_fills"][st]
+            L.append(f"| {LABEL[st]} | {fr.get('queue', 0)} | {fr.get('through', 0)} | {fr.get('cross', 0)} | "
+                     f"{fmt(s['test'][st]['fee_0bps'].get('total_pnl'))} | {fmt(nc['pnl'])} | {nc['fills']} |")
+        L.append("")
     L += ["## Attribution and latency", "", "![attribution](attribution.png)", "", "![latency](latency.png)", "",
           "\\* Sharpe is annualised from 1-minute PnL changes over a short window. Treat it as a "
           "sign and rough magnitude, not an estimate you would allocate capital on.", ""]
@@ -187,7 +197,8 @@ def main():
         all_sum[sym] = s
         tag = sym.replace("/", "_")
         chart_pnl(sym, series, root / f"pnl_{tag}.png")
-        chart_markouts(sym, s["markouts_ticks"], root / f"markouts_{tag}.png")
+        fills = {k: v["fee_0bps"]["fills"] for k, v in s["test"].items()}
+        chart_markouts(sym, s["markouts_ticks"], root / f"markouts_{tag}.png", fills)
     chart_attribution(all_sum, root / "attribution.png")
     chart_latency(all_sum, root / "latency.png")
     write_markdown(all_sum, root / "RESULTS.md")

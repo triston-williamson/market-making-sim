@@ -1,0 +1,11 @@
+[SOL/USD] parsing 4 files ...
+  mid~71.4950 tick=0.01 order=1.3987 median spread=1 ticks
+  alpha R2 oos by horizon: {1.0: 0.0245, 2.0: -0.0225, 5.0: -0.0466, 10.0: -0.0626, 30.0: -0.0189}
+  A-S intensity fit: A=0.260/s k=0.580/tick
+  chosen on train (min fills 90): theory gamma=0.5 | A-S gamma=0.05 k x3 | alpha A-S gamma=0.01 k x3 | threshold=0.13931
+  TEST touch                pnl=-21.9006 fills=2202 spread=1.4502 inv=-23.3508 sharpe=-553.48
+  TEST as_theory            pnl=0.1399 fills=9 spread=0.1818 inv=-0.042 sharpe=115.27
+  TEST avellaneda_stoikov   pnl=-4.256 fills=329 spread=0.9174 inv=-5.1734 sharpe=-365.3
+  TEST alpha_as             pnl=-5.972 fills=646 spread=0.9338 inv=-6.9058 sharpe=-295.78
+  TEST alpha_touch          pnl=-9.1001 fills=641 spread=0.3688 inv=-9.4689 sharpe=-180.74
+  wrote results/SOL_USD/summary.json

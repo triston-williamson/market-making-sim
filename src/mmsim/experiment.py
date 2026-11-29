@@ -32,8 +32,9 @@ LATENCY_GRID_MS = [1, 10, 50, 200, 500]
 
 
 def run_strategy(replay: CachedReplay, strat, lots: int, max_inv: int,
-                 latency_ms: float = 50.0):
-    cfg = SimConfig(order_lots=lots, max_inventory_lots=max_inv, latency_ms=latency_ms)
+                 latency_ms: float = 50.0, cross_fills: bool = True):
+    cfg = SimConfig(order_lots=lots, max_inventory_lots=max_inv, latency_ms=latency_ms,
+                    cross_fills=cross_fills)
     sim = Simulator(cfg, strat)
     return sim.run(iter(replay), lambda: replay.book)
 
@@ -43,11 +44,15 @@ def make_strategies(params: dict, lots: int, max_inv: int) -> dict:
     icpt = params["alpha"]["intercept"]
     return {
         "touch": lambda: TouchQuoter(lots, max_inv),
+        "as_theory": lambda: AvellanedaStoikov(
+            lots, max_inv, gamma=params["gamma_theory"], k=params["k"], tau_s=params["tau_s"],
+            feats=FeatureTracker(), name="as_theory"),
         "avellaneda_stoikov": lambda: AvellanedaStoikov(
-            lots, max_inv, gamma=params["gamma"], k=params["k"], tau_s=params["tau_s"],
-            feats=FeatureTracker()),
+            lots, max_inv, gamma=params["gamma"], k=params["k"] * params["k_mult"],
+            tau_s=params["tau_s"], feats=FeatureTracker()),
         "alpha_as": lambda: AlphaAS(
-            lots, max_inv, gamma=params["gamma_alpha"], k=params["k"], tau_s=params["tau_s"],
+            lots, max_inv, gamma=params["gamma_alpha"],
+            k=params["k"] * params["k_mult_alpha"], tau_s=params["tau_s"],
             coef=coef, intercept=icpt, feats=FeatureTracker()),
         "alpha_touch": lambda: AlphaTouch(
             lots, max_inv, coef=coef, intercept=icpt, threshold=params["threshold"],
@@ -64,6 +69,8 @@ def main() -> None:
     ap.add_argument("--train-frac", type=float, default=0.35)
     ap.add_argument("--horizon-s", type=float, default=1.0)
     ap.add_argument("--tau-s", type=float, default=30.0)
+    ap.add_argument("--min-fill-frac", type=float, default=0.1,
+                    help="quoting obligation: min fills vs touch baseline on train")
     ap.add_argument("--out", default="results")
     a = ap.parse_args()
 
@@ -102,35 +109,56 @@ def main() -> None:
                         "horizon_s": a.horizon_s},
               "gamma": None, "gamma_alpha": None, "threshold": None}
 
-    # Train grid search
-    def train_pnl(strat) -> float:
-        return summarize(run_strategy(train, strat, lots, max_inv)).get("total_pnl", -math.inf)
+    # Train grid search.
+    # A market maker that never fills isn't making a market, so tuned
+    # strategies must meet a quoting obligation: at least ``min_fill_frac`` of
+    # the touch baseline's fill count on train. ``as_theory`` keeps the
+    # calibrated k and is chosen without the obligation, as a reference.
+    def train_run(strat) -> tuple[float, int]:
+        s = summarize(run_strategy(train, strat, lots, max_inv))
+        return s.get("total_pnl", 0.0), s["fills"]
+
+    _, touch_fills = train_run(TouchQuoter(lots, max_inv))
+    min_fills = max(5, int(a.min_fill_frac * touch_fills))
+
+    def pick(scores: dict, obligation: bool):
+        ok = {p: v for p, v in scores.items() if not obligation or v[1] >= min_fills}
+        if not ok:  # nobody meets it: take the most active configuration
+            return max(scores, key=lambda p: scores[p][1])
+        return max(ok, key=lambda p: ok[p][0])
 
     grid = {}
-    gammas = [0.001, 0.01, 0.05, 0.1, 0.5, 1.0]
-    for name, cls_kw in [("gamma", {}), ("gamma_alpha", {"alpha": True})]:
+    gammas = [0.01, 0.05, 0.1, 0.5, 1.0]
+    k_mults = [1, 3, 10, 30, 100]
+    theory = {g: train_run(AvellanedaStoikov(lots, max_inv, gamma=g, k=k, tau_s=a.tau_s,
+                                             feats=FeatureTracker())) for g in gammas}
+    params["gamma_theory"] = pick(theory, obligation=False)
+    grid["as_theory"] = {str(g): v for g, v in theory.items()}
+    for key, use_alpha in [("", False), ("_alpha", True)]:
         scores = {}
         for g in gammas:
-            if cls_kw:
-                s = AlphaAS(lots, max_inv, gamma=g, k=k, tau_s=a.tau_s, coef=alpha.coef,
-                            intercept=alpha.intercept, feats=FeatureTracker())
-            else:
-                s = AvellanedaStoikov(lots, max_inv, gamma=g, k=k, tau_s=a.tau_s,
-                                      feats=FeatureTracker())
-            scores[g] = train_pnl(s)
-        params[name] = max(scores, key=scores.get)
-        grid[name] = scores
+            for km in k_mults:
+                kw = dict(gamma=g, k=k * km, tau_s=a.tau_s, feats=FeatureTracker())
+                s = (AlphaAS(lots, max_inv, coef=alpha.coef, intercept=alpha.intercept, **kw)
+                     if use_alpha else AvellanedaStoikov(lots, max_inv, **kw))
+                scores[(g, km)] = train_run(s)
+        g, km = pick(scores, obligation=True)
+        params["gamma" + key], params["k_mult" + key] = g, km
+        grid["as" + key] = {f"{g_},{m_}": v for (g_, m_), v in scores.items()}
     thr_scores = {}
     pred_sd = float(np.std(ds_train.X @ alpha.coef))
     for m in [0.25, 0.5, 1.0, 2.0, 4.0]:
         thr = m * pred_sd
-        thr_scores[round(thr, 5)] = train_pnl(AlphaTouch(
+        thr_scores[round(thr, 5)] = train_run(AlphaTouch(
             lots, max_inv, coef=alpha.coef, intercept=alpha.intercept, threshold=thr,
             feats=FeatureTracker()))
-    params["threshold"] = max(thr_scores, key=thr_scores.get)
-    grid["threshold"] = thr_scores
-    print(f"  chosen on train: gamma={params['gamma']} gamma_alpha={params['gamma_alpha']} "
-          f"threshold={params['threshold']}", flush=True)
+    params["threshold"] = pick(thr_scores, obligation=True)
+    grid["threshold"] = {str(t): v for t, v in thr_scores.items()}
+    params["min_fills_train"] = min_fills
+    print(f"  chosen on train (min fills {min_fills}): theory gamma={params['gamma_theory']} "
+          f"| A-S gamma={params['gamma']} k x{params['k_mult']} "
+          f"| alpha A-S gamma={params['gamma_alpha']} k x{params['k_mult_alpha']} "
+          f"| threshold={params['threshold']}", flush=True)
 
     # Out-of-sample test
     strategies = make_strategies(params, lots, max_inv)
@@ -162,6 +190,14 @@ def main() -> None:
             latency[name][lat] = {"pnl": s.get("total_pnl"), "fills": s["fills"],
                                   "markout_5s_ticks": s.get("markout_ticks", {}).get("5s")}
 
+    # Cross-fill sensitivity: fills only from printed trades.
+    no_cross = {}
+    for name in strategies:
+        s_ = summarize(run_strategy(test, strategies[name](), lots, max_inv, cross_fills=False))
+        no_cross[name] = {"pnl": s_.get("total_pnl"), "fills": s_["fills"],
+                          "spread_capture": s_.get("spread_capture"),
+                          "inventory_pnl": s_.get("inventory_pnl")}
+
     summary = {
         "symbol": a.symbol,
         "data": {"files": [Path(f).name for f in files], "book_updates": st.updates,
@@ -179,10 +215,11 @@ def main() -> None:
                    "median_top_size": ds_train.mean_top_lots * ds_train.lot},
         "sizing": {"order_qty": lots * ds_train.lot, "max_inventory": max_inv * ds_train.lot,
                    "notional_usd": a.notional},
-        "params": params, "train_grid": {k_: {str(g): v for g, v in d.items()} for k_, d in grid.items()},
+        "params": params, "train_grid": grid,
         "alpha_by_horizon": {str(h): v for h, v in alpha_fits.items()},
         "features": FEATURES,
         "test": results, "markouts_ticks": markouts, "fill_reasons": fill_reasons,
+        "no_cross_fills": no_cross,
         "latency_ms": {n: {str(k_): v for k_, v in d.items()} for n, d in latency.items()},
     }
     (out_dir / "summary.json").write_text(json.dumps(summary, indent=1))

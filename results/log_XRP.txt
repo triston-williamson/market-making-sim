@@ -1,0 +1,11 @@
+[XRP/USD] parsing 4 files ...
+  mid~0.9488 tick=1e-05 order=105.399 median spread=7 ticks
+  alpha R2 oos by horizon: {1.0: 0.0159, 2.0: 0.0034, 5.0: -0.0229, 10.0: -0.0392, 30.0: -0.0115}
+  A-S intensity fit: A=0.229/s k=0.096/tick
+  chosen on train (min fills 75): theory gamma=0.5 | A-S gamma=0.01 k x3 | alpha A-S gamma=0.01 k x10 | threshold=0.26056
+  TEST touch                pnl=-26.1232 fills=1779 spread=-3.6104 inv=-22.5127 sharpe=-485.19
+  TEST as_theory            pnl=0.0 fills=0 spread=0.0 inv=0.0 sharpe=nan
+  TEST avellaneda_stoikov   pnl=-1.8181 fills=208 spread=-0.049 inv=-1.7691 sharpe=-293.94
+  TEST alpha_as             pnl=-2.869 fills=326 spread=-0.4859 inv=-2.3831 sharpe=-428.91
+  TEST alpha_touch          pnl=-7.2671 fills=858 spread=-1.6995 inv=-5.5676 sharpe=-167.74
+  wrote results/XRP_USD/summary.json

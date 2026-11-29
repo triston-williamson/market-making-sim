@@ -31,6 +31,7 @@ class SimConfig:
     latency_ms: float = 50.0
     min_requote_ms: float = 100.0   # throttle on order amendments
     mark_every_ms: float = 1000.0   # PnL sampling interval
+    cross_fills: bool = True        # fill when the opposite side moves onto our quote
 
 
 @dataclass(slots=True)
@@ -180,7 +181,7 @@ class Simulator:
     def _cross_check(self, t: int, book: OrderBook) -> None:
         """If the opposite side now sits at/through our price, we were taken."""
         for o in self.orders:
-            if not o.live or o.qty == 0:
+            if not self.cfg.cross_fills or not o.live or o.qty == 0:
                 continue
             if o.side == "bid" and book.best_ask is not None and book.best_ask <= o.px:
                 self._fill(t, o, o.qty, "cross")

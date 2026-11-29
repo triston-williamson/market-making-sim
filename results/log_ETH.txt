@@ -1,0 +1,11 @@
+[ETH/USD] parsing 4 files ...
+  mid~1699.2400 tick=0.01 order=0.0588498 median spread=1 ticks
+  alpha R2 oos by horizon: {1.0: 0.0113, 2.0: 0.0054, 5.0: -0.017, 10.0: 0.0023, 30.0: 0.0003}
+  A-S intensity fit: A=0.429/s k=0.032/tick
+  chosen on train (min fills 159): theory gamma=0.05 | A-S gamma=0.01 k x30 | alpha A-S gamma=0.01 k x30 | threshold=1.12572
+  TEST touch                pnl=-33.1618 fills=3487 spread=-8.6916 inv=-24.4702 sharpe=-609.51
+  TEST as_theory            pnl=0.0 fills=0 spread=0.0 inv=0.0 sharpe=nan
+  TEST avellaneda_stoikov   pnl=-0.4567 fills=68 spread=0.0241 inv=-0.4808 sharpe=-184.27
+  TEST alpha_as             pnl=-0.4102 fills=64 spread=-0.0103 inv=-0.3999 sharpe=-197.92
+  TEST alpha_touch          pnl=-11.5381 fills=1568 spread=-3.7454 inv=-7.7927 sharpe=-213.51
+  wrote results/ETH_USD/summary.json

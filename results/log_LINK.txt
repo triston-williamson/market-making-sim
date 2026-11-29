@@ -1,0 +1,11 @@
+[LINK/USD] parsing 4 files ...
+  mid~9.3353 tick=1e-05 order=10.712 median spread=367 ticks
+  alpha R2 oos by horizon: {1.0: 0.0565, 2.0: 0.0571, 5.0: 0.0042, 10.0: -0.0286, 30.0: 0.0187}
+  A-S intensity fit: A=0.090/s k=0.001/tick
+  chosen on train (min fills 5): theory gamma=0.01 | A-S gamma=0.01 k x100 | alpha A-S gamma=0.01 k x30 | threshold=13.37102
+  TEST touch                pnl=2.4978 fills=142 spread=1.4888 inv=1.009 sharpe=55.44
+  TEST as_theory            pnl=0.0 fills=0 spread=0.0 inv=0.0 sharpe=nan
+  TEST avellaneda_stoikov   pnl=0.0 fills=0 spread=0.0 inv=0.0 sharpe=nan
+  TEST alpha_as             pnl=0.0 fills=0 spread=0.0 inv=0.0 sharpe=nan
+  TEST alpha_touch          pnl=5.6138 fills=51 spread=0.7781 inv=4.8357 sharpe=118.17
+  wrote results/LINK_USD/summary.json
