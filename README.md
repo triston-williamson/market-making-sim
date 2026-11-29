@@ -1,5 +1,7 @@
 # mmsim: market making on a real limit order book
 
+[![tests](https://github.com/triston-williamson/market-making-sim/actions/workflows/tests.yml/badge.svg)](https://github.com/triston-williamson/market-making-sim/actions/workflows/tests.yml)
+
 A research-grade market-making backtester built on **live Kraken order book data**
 that I recorded myself. The book is rebuilt from the raw feed and **verified against
 the exchange's CRC32 checksum on every update**. Four market-making strategies run
@@ -8,6 +10,10 @@ signal. All are evaluated **out of sample**, with the PnL broken into spread cap
 adverse selection and inventory risk.
 
 ## Headline results
+
+![PnL attribution by strategy and pair](results/attribution.png)
+
+> **In short:** quoting the best bid/ask loses 1–1.5 bps per dollar traded in one-tick crypto books, almost all of it to adverse selection. An order book imbalance signal that pulls the side about to be run over cuts those losses by 58–91%. Only LINK, with a 5 bps spread, pays a passive market maker.
 
 Two hours of live Kraken data across five pairs (BTC, ETH, SOL, LINK, XRP),
 about 5.8 million book updates. Parameters were fit on the first 35% and tested
@@ -54,8 +60,6 @@ and a 0 bps maker fee unless stated. Full tables are in [results/RESULTS.md](res
 51–142 fills and is mostly inventory PnL, i.e. luck in direction. Annualized Sharpe
 ratios from a window this short are reported in the tables but shouldn't be trusted.
 
-![PnL attribution](results/attribution.png)
-
 ![SOL cumulative PnL](results/pnl_SOL_USD.png)
 
 ![BTC markouts](results/markouts_BTC_USD.png)
@@ -97,7 +101,7 @@ Kraken WS v2 ──► recorder.py ──► data/raw/*.jsonl.gz   (raw text, ex
 
 | Module | What it does |
 |---|---|
-| `recorder.py` | Async WebSocket recorder: book (depth 25) + trades + instrument metadata, gzip, hourly rotation, gap markers on reconnect |
+| `recorder.py` | Async WebSocket recorder: book (depth 25) + trades + instrument metadata, gzip, configurable rotation, disk-space guard, gap markers on reconnect |
 | `book.py` | L2 book in integer ticks/lots; best bid/ask, microprice, imbalance; Kraken CRC32 checksum |
 | `replay.py` | Snapshot + incremental rebuild with depth truncation; checksum validation; resync after gaps; cached/sliced replay |
 | `sim.py` | Event-driven simulator: latency, queue position, post-only, three fill mechanisms, inventory limits |
@@ -192,6 +196,9 @@ reported out of sample at 1, 2, 5, 10 and 30 s.
 pip install -e ".[dev]"
 python -m pytest                                   # 16 tests: book, checksum, queue, latency, fills, PnL identity
 python -m mmsim.recorder --symbols BTC/USD ETH/USD --hours 2 --out data/raw
+# multi-day run: stops by itself if free disk drops below --min-free-gb
+caffeinate -i python -m mmsim.recorder --symbols BTC/USD ETH/USD SOL/USD LINK/USD XRP/USD \
+    --hours 168 --rotate-minutes 30 --min-free-gb 3 --out data/long
 python -m mmsim.experiment --symbol BTC/USD --data data/raw
 python -m mmsim.report --results results           # charts + results/RESULTS.md
 ./scripts/run_all.sh                               # everything above, for all symbols
@@ -204,10 +211,11 @@ python -m mmsim.report --results results           # charts + results/RESULTS.md
 * Multi-venue: quote on one exchange and hedge on another; lead–lag between venues.
 * Learn quote placement directly (e.g. a fill-probability model × markout model).
 * Weeks of data instead of hours, to get Sharpe confidence intervals that mean something.
+  *In progress:* a 7-day, five-pair recording, to be evaluated walk-forward (train on day *n*, test on day *n+1*).
 
 ## References
 
-* Avellaneda, M. & Stoikov, S. (2008). *High-frequency trading in a limit order book.*
-* Cont, R., Kukanov, A. & Stoikov, S. (2014). *The price impact of order book events.*
-* Stoikov, S. (2018). *The micro-price: a high-frequency estimator of future prices.*
-* Guéant, O., Lehalle, C.-A. & Fernandez-Tapia, J. (2013). *Dealing with the inventory risk.*
+* Avellaneda, M., & Stoikov, S. (2008). High-frequency trading in a limit order book. *Quantitative Finance, 8*(3), 217–224.
+* Cont, R., Kukanov, A., & Stoikov, S. (2014). The price impact of order book events. *Journal of Financial Econometrics, 12*(1), 47–88. https://doi.org/10.1093/jjfinec/nbt003
+* Guéant, O., Lehalle, C.-A., & Fernandez-Tapia, J. (2013). Dealing with the inventory risk: A solution to the market making problem. *Mathematics and Financial Economics, 7*(4), 477–507. https://doi.org/10.1007/s11579-012-0087-0
+* Stoikov, S. (2018). The micro-price: A high-frequency estimator of future prices. *Quantitative Finance, 18*(12), 1959–1966.

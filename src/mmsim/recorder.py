@@ -13,6 +13,7 @@ import argparse
 import asyncio
 import gzip
 import json
+import shutil
 import time
 from pathlib import Path
 
@@ -26,9 +27,16 @@ def _out_path(out_dir: Path) -> Path:
     return out_dir / f"kraken_{stamp}.jsonl.gz"
 
 
+def _free_gb(path: Path) -> float:
+    return shutil.disk_usage(path).free / 1e9
+
+
 async def record(symbols: list[str], depth: int, out_dir: Path, seconds: float,
-                 rotate_seconds: float = 3600.0) -> None:
+                 rotate_seconds: float = 3600.0, min_free_gb: float = 0.0) -> None:
     out_dir.mkdir(parents=True, exist_ok=True)
+    if _free_gb(out_dir) < min_free_gb:
+        print(f"only {_free_gb(out_dir):.1f} GB free (< {min_free_gb} GB); not starting", flush=True)
+        return
     deadline = time.time() + seconds
     path = _out_path(out_dir)
     fh = gzip.open(path, "at", compresslevel=6)
@@ -60,6 +68,9 @@ async def record(symbols: list[str], depth: int, out_dir: Path, seconds: float,
                             if now >= deadline:
                                 return
                             if now - opened >= rotate_seconds:
+                                if _free_gb(out_dir) < min_free_gb:
+                                    print(f"disk below {min_free_gb} GB free; stopping", flush=True)
+                                    return
                                 fh.close()
                                 print(f"rotated after {n} msgs", flush=True)
                                 path = _out_path(out_dir)
@@ -71,6 +82,9 @@ async def record(symbols: list[str], depth: int, out_dir: Path, seconds: float,
             except (aiohttp.ClientError, asyncio.TimeoutError) as e:
                 print(f"connection error: {e!r}; reconnecting in 2s", flush=True)
                 await asyncio.sleep(2)
+            except Exception as e:  # long runs: never die on an unexpected error
+                print(f"unexpected error: {e!r}; reconnecting in 10s", flush=True)
+                await asyncio.sleep(10)
             # Mark the gap so replay knows state is invalid until the next snapshot.
             fh.write(f"{time.time_ns()}\t{json.dumps({'channel': 'mmsim_gap'})}\n")
     finally:
@@ -85,8 +99,11 @@ def main() -> None:
     ap.add_argument("--out", type=Path, default=Path("data/raw"))
     ap.add_argument("--hours", type=float, default=1.0)
     ap.add_argument("--rotate-minutes", type=float, default=60.0)
+    ap.add_argument("--min-free-gb", type=float, default=2.0,
+                    help="stop cleanly when free disk space drops below this")
     a = ap.parse_args()
-    asyncio.run(record(a.symbols, a.depth, a.out, a.hours * 3600, a.rotate_minutes * 60))
+    asyncio.run(record(a.symbols, a.depth, a.out, a.hours * 3600, a.rotate_minutes * 60,
+                       a.min_free_gb))
 
 
 if __name__ == "__main__":
