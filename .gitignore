@@ -11,3 +11,4 @@ data/raw_alt/
 data/*.log
 results_dev/
 data/long/
+data/*.pid
