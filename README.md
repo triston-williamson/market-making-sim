@@ -13,7 +13,11 @@ adverse selection and inventory risk.
 
 ![PnL attribution by strategy and pair](results/attribution.png)
 
-> **In short:** quoting the best bid/ask loses 1–1.5 bps per dollar traded in one-tick crypto books, almost all of it to adverse selection. An order book imbalance signal that pulls the side about to be run over cuts those losses by 58–91%. Only LINK, with a 5 bps spread, pays a passive market maker.
+> **In short:** in this sample, always quoting the best bid and ask lost about 1–1.5 bps per dollar traded
+> in four of the five pairs, mostly because prices moved against the fills. Filtering quotes with an order book
+> imbalance signal cut dollar losses in those four by 58–91%, on 51–80% less volume. Much of that cut comes from
+> trading less: per dollar traded, the filter helped in BTC, ETH and XRP but hurt in SOL. LINK, with a 5 bps spread, was the only
+> pair with positive touch PnL, on too few fills to rule out luck.
 
 Two hours of live Kraken data across five pairs (BTC, ETH, SOL, LINK, XRP),
 about 5.8 million book updates. Parameters were fit on the first 35% and tested
